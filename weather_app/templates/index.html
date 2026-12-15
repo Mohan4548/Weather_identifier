@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Weather Dashboard</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;600&display=swap" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body class="{{ data.weather_type if data else 'default' }}">
+    <div class="main-container">
+        <div class="theme-toggle" onclick="toggleTheme()">🌙 Dark Mode</div>
+        <h1>Weather Dashboard</h1>
+
+        <form method="POST" action="/" id="searchForm">
+            <div style="position: relative; flex: 1;">
+                <input type="text" name="city" id="cityInput" placeholder="Enter city..." autocomplete="off">
+                <ul id="suggestionsList" class="autocomplete-list"></ul>
+            </div>
+            <button type="submit">Search</button>
+            <button type="button" class="geo-btn" onclick="getLocation()">📍</button>
+        </form>
+
+
+        {% if history %}
+        <div class="recent-history">
+            Recent:
+            {% for past_city in history %}
+                <span class="history-link" onclick="document.getElementById('cityInput').value='{{ past_city }}'; document.getElementById('searchForm').submit();">
+                    {{ past_city }}
+                </span>
+            {% endfor %}
+        </div>
+        {% endif %}
+
+        <p id="loading-text" style="display: none; color: white; font-size: 0.9rem; margin-bottom: 15px;">
+            Fetching latest data...
+        </p>
+
+        {% if error %}
+        <div class="error-box">
+            <p>❌ {{ error }}</p>
+        </div>
+        {% endif %}
+
+        {% if data %}
+            <div class="weather-results" id="results-panel">
+                <h2>{{ data.city }}</h2>
+                <img src="http://openweathermap.org/img/wn/{{ data.icon }}@4x.png" class="main-icon">
+                <h1 class="temp">{{ data.temp }}°C</h1>
+                <p class="desc">{{ data.weather }}</p>
+
+                <div class="aqi-container">
+                    Air Quality: <span class="aqi-badge aqi-{{ data.aqi }}">{{ data.aqi_text }}</span>
+                    <div class="aqi-details">
+                        <small>PM2.5: {{ data.pm25 }} | PM10: {{ data.pm10 }}</small>
+                    </div>
+                </div>
+
+                <div class="metrics-grid">
+                    <div>💧 Humidity: <strong>{{ data.humidity }}%</strong></div>
+                    <div>💨 Wind: <strong>{{ data.wind }}m/s</strong></div>
+                    <div>🌡️ Feels Like: <strong>{{ data.feels_like }}°C</strong></div>
+                    <div>⏲️ Pressure: <strong>{{ data.pressure }} hPa</strong></div>
+                </div>
+
+                <p class="forecast-heading">5-Day Forecast</p>
+                <div class="forecast-container">
+                    {% for day in data.forecast %}
+                    <div class="forecast-day">
+                        <p class="forecast-day-name">{{ day.day_name }}</p>
+                        <p class="forecast-date">{{ day.date }}</p>
+                        <img src="http://openweathermap.org/img/wn/{{ day.icon }}.png" alt="weather icon">
+                        <p><strong>{{ day.temp }}°</strong></p>
+                    </div>
+                    {% endfor %}
+                </div>
+
+                <div class="chart-controls">
+                    <button type="button" class="chart-tab active" data-mode="forecast" onclick="switchChartMode('forecast')">5-Day Forecast</button>
+                    <button type="button" class="chart-tab" data-mode="history" onclick="switchChartMode('history')">7-Day History</button>
+                    <button type="button" class="chart-tab" data-mode="date" onclick="switchChartMode('date')">Pick Date</button>
+                </div>
+
+                <div class="history-date-picker" id="historyDatePicker" style="display: none;">
+                    <input type="date" id="historyDateInput">
+                    <button type="button" onclick="loadDateHistory()">View</button>
+                </div>
+
+                <div class="chart-container" style="position: relative; height: 190px; width: 100%; margin-top: 12px;">
+                    <canvas id="tempChart"></canvas>
+                </div>
+
+                <div class="point-details" id="pointDetails">
+                    Hover or click any point on the graph to see weather details.
+                </div>
+            </div>
+        {% endif %}
+    </div>
+
+    <script>
+        // Form Loading Animation UX
+        document.getElementById('searchForm').addEventListener('submit', function() {
+            document.getElementById('loading-text').style.display = 'block';
+            let results = document.getElementById('results-panel');
+            if (results) { results.style.opacity = '0.4'; }
+        });
+
+        function getLocation() {
+            if (navigator.geolocation) {
+                document.getElementById('loading-text').style.display = 'block';
+                let results = document.getElementById('results-panel');
+                if (results) { results.style.opacity = '0.4'; }
+
+                navigator.geolocation.getCurrentPosition(pos => {
+                    window.location.href = `/?lat=${pos.coords.latitude}&lon=${pos.coords.longitude}`;
+                }, () => {
+                    document.getElementById('loading-text').style.display = 'none';
+                    if (results) { results.style.opacity = '1'; }
+                    alert("Unable to retrieve your location.");
+                });
+            }
+        }
+
+        // --- THEME TOGGLE LOGIC ---
+        const themeToggleBtn = document.querySelector('.theme-toggle');
+        let tempChart;
+
+        // 1. Check initial theme
+        if (localStorage.getItem('theme') === 'light') {
+            document.body.classList.add('light-mode');
+            themeToggleBtn.innerHTML = '☀️ Light Mode';
+        }
+
+        // 2. The Toggle Function
+        function toggleTheme() {
+            document.body.classList.toggle('light-mode');
+            const isLight = document.body.classList.contains('light-mode');
+
+            if (isLight) {
+                themeToggleBtn.innerHTML = '☀️ Light Mode';
+                localStorage.setItem('theme', 'light');
+            } else {
+                themeToggleBtn.innerHTML = '🌙 Dark Mode';
+                localStorage.setItem('theme', 'dark');
+            }
+
+            // Dynamically update the Chart colors when the button is clicked
+            if (tempChart) {
+                const textColor = isLight ? '#2c3e50' : '#ffffff';
+                const gridColor = isLight ? 'rgba(0, 0, 0, 0.1)' : 'rgba(255, 255, 255, 0.1)';
+
+                tempChart.options.plugins.legend.labels.color = textColor;
+                tempChart.options.scales.x.ticks.color = textColor;
+                tempChart.options.scales.y.ticks.color = textColor;
+                tempChart.options.scales.y.grid.color = gridColor;
+                tempChart.update(); // Force the chart to redraw
+            }
+        }
+
+        // --- CHART JS INITIALIZATION & HISTORY MODES ---
+        {% if data and data.forecast %}
+            const forecastData = {{ data.forecast | tojson | safe }};
+            const historyDailyData = {{ (data.history_daily | default([])) | tojson | safe }};
+            const cityLat = {{ data.lat | default('null') }};
+            const cityLon = {{ data.lon | default('null') }};
+            const pointDetailsEl = document.getElementById('pointDetails');
+            const datePickerEl = document.getElementById('historyDatePicker');
+            const dateInputEl = document.getElementById('historyDateInput');
+
+            // Default Pick Date to yesterday
+            const yesterday = new Date();
+            yesterday.setDate(yesterday.getDate() - 1);
+            const yesterdayIso = yesterday.toISOString().split('T')[0];
+            const todayIso = new Date().toISOString().split('T')[0];
+            dateInputEl.value = yesterdayIso;
+            dateInputEl.max = todayIso;
+
+            let activeMode = 'forecast';
+            let activePoints = forecastData;
+
+            function getThemeColors() {
+                const isLight = document.body.classList.contains('light-mode');
+                return {
+                    text: isLight ? '#2c3e50' : '#ffffff',
+                    grid: isLight ? 'rgba(0, 0, 0, 0.1)' : 'rgba(255, 255, 255, 0.1)'
+                };
+            }
+
+            function formatPointDetails(point, mode) {
+                if (!point) return 'Hover or click any point on the graph to see weather details.';
+                if (mode === 'date') {
+                    return `<strong>${point.time}</strong> · ${point.weather} · <strong>${point.temp}°C</strong> · Humidity ${point.humidity}% · Wind ${point.wind} m/s · Rain ${point.precip} mm`;
+                }
+                const label = point.day_name ? `${point.day_name}, ${point.date}` : point.date;
+                const tempRange = point.temp_min !== undefined ? `${point.temp}° / ${point.temp_min}°C` : `${point.temp}°C`;
+                const extras = [];
+                if (point.weather) extras.push(point.weather);
+                extras.push(`<strong>${tempRange}</strong>`);
+                if (point.wind !== undefined) extras.push(`Wind ${point.wind} m/s`);
+                if (point.precip !== undefined) extras.push(`Rain ${point.precip} mm`);
+                return `<strong>${label}</strong> · ` + extras.join(' · ');
+            }
+
+            function updatePointDetails(index) {
+                if (index >= 0 && index < activePoints.length) {
+                    pointDetailsEl.innerHTML = formatPointDetails(activePoints[index], activeMode);
+                }
+            }
+
+            function renderChart(labels, values, labelText, points, mode) {
+                activeMode = mode;
+                activePoints = points;
+                const colors = getThemeColors();
+                const lineColor = mode === 'forecast' ? '#3498db' : '#f39c12';
+                const fillColor = mode === 'forecast' ? 'rgba(52, 152, 219, 0.2)' : 'rgba(243, 156, 18, 0.2)';
+
+                if (tempChart) {
+                    tempChart.destroy();
+                }
+
+                const ctx = document.getElementById('tempChart').getContext('2d');
+                tempChart = new Chart(ctx, {
+                    type: 'line',
+                    data: {
+                        labels: labels,
+                        datasets: [{
+                            label: labelText,
+                            data: values,
+                            borderColor: lineColor,
+                            backgroundColor: fillColor,
+                            borderWidth: 3,
+                            pointBackgroundColor: '#ffffff',
+                            pointBorderColor: lineColor,
+                            pointRadius: mode === 'date' ? 3 : 5,
+                            pointHoverRadius: 7,
+                            fill: true,
+                            tension: 0.35
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        interaction: { mode: 'index', intersect: false },
+                        onHover: (event, elements) => {
+                            if (elements && elements.length > 0) {
+                                updatePointDetails(elements[0].index);
+                            }
+                        },
+                        onClick: (event, elements) => {
+                            if (elements && elements.length > 0) {
+                                updatePointDetails(elements[0].index);
+                            }
+                        },
+                        plugins: {
+                            legend: { labels: { color: colors.text, font: { family: 'Poppins' } } },
+                            tooltip: {
+                                callbacks: {
+                                    afterLabel: (ctxItem) => {
+                                        const p = activePoints[ctxItem.dataIndex];
+                                        if (!p) return [];
+                                        const lines = [];
+                                        if (p.weather) lines.push(`Condition: ${p.weather}`);
+                                        if (p.temp_min !== undefined) lines.push(`Low: ${p.temp_min}°C`);
+                                        if (p.humidity !== undefined) lines.push(`Humidity: ${p.humidity}%`);
+                                        if (p.wind !== undefined) lines.push(`Wind: ${p.wind} m/s`);
+                                        if (p.precip !== undefined) lines.push(`Rain: ${p.precip} mm`);
+                                        return lines;
+                                    }
+                                }
+                            }
+                        },
+                        scales: {
+                            x: {
+                                ticks: { color: colors.text, font: { family: 'Poppins' }, maxTicksLimit: 8 },
+                                grid: { display: false }
+                            },
+                            y: {
+                                ticks: { color: colors.text, font: { family: 'Poppins' }, stepSize: 2 },
+                                grid: { color: colors.grid }
+                            }
+                        }
+                    }
+                });
+
+                if (points.length > 0) {
+                    updatePointDetails(mode === 'history' ? points.length - 1 : 0);
+                }
+            }
+
+            function switchChartMode(mode) {
+                document.querySelectorAll('.chart-tab').forEach(btn => {
+                    btn.classList.toggle('active', btn.dataset.mode === mode);
+                });
+
+                if (mode === 'forecast') {
+                    datePickerEl.style.display = 'none';
+                    renderChart(
+                        forecastData.map(d => d.date),
+                        forecastData.map(d => d.temp),
+                        'Forecast High (°C)',
+                        forecastData,
+                        'forecast'
+                    );
+                } else if (mode === 'history') {
+                    datePickerEl.style.display = 'none';
+                    if (!historyDailyData.length) {
+                        pointDetailsEl.textContent = 'Past 7-day history is unavailable for this location.';
+                        return;
+                    }
+                    renderChart(
+                        historyDailyData.map(d => d.date),
+                        historyDailyData.map(d => d.temp),
+                        'Past 7 Days High (°C)',
+                        historyDailyData,
+                        'history'
+                    );
+                } else if (mode === 'date') {
+                    datePickerEl.style.display = 'flex';
+                    loadDateHistory();
+                }
+            }
+
+            function loadDateHistory() {
+                const chosenDate = dateInputEl.value;
+                if (!chosenDate || cityLat === null || cityLon === null) {
+                    pointDetailsEl.textContent = 'Select a date to view hourly weather history.';
+                    return;
+                }
+                pointDetailsEl.textContent = `Loading weather history for ${chosenDate}...`;
+                fetch(`/weather-history?lat=${cityLat}&lon=${cityLon}&date=${chosenDate}`)
+                    .then(res => res.json())
+                    .then(payload => {
+                        if (!payload.success) {
+                            pointDetailsEl.textContent = payload.error || 'Could not load history for that date.';
+                            return;
+                        }
+                        renderChart(
+                            payload.points.map(p => p.time),
+                            payload.points.map(p => p.temp),
+                            `Hourly Temp on ${payload.date} (°C)`,
+                            payload.points,
+                            'date'
+                        );
+                    })
+                    .catch(() => {
+                        pointDetailsEl.textContent = 'Network error while fetching date history.';
+                    });
+            }
+
+            dateInputEl.addEventListener('change', loadDateHistory);
+            switchChartMode('forecast');
+        {% endif %}
+        // --- AUTOCOMPLETE LOGIC ---
+        const cityInput = document.getElementById('cityInput');
+        const suggestionsList = document.getElementById('suggestionsList');
+        let debounceTimer;
+
+        cityInput.addEventListener('input', function() {
+            clearTimeout(debounceTimer);
+            const query = this.value.trim();
+
+            if (query.length < 3) {
+                suggestionsList.innerHTML = '';
+                return;
+            }
+
+            // Wait 300ms after user stops typing to save API calls (Professional Debouncing)
+            debounceTimer = setTimeout(() => {
+                fetch(`/autocomplete?q=${query}`)
+                    .then(response => response.json())
+                    .then(data => {
+                        suggestionsList.innerHTML = '';
+                        data.forEach(cityStr => {
+                            const li = document.createElement('li');
+                            li.textContent = cityStr;
+                            li.onclick = function() {
+                                // Extract just the city name before the first comma
+                                cityInput.value = cityStr.split(',')[0];
+                                suggestionsList.innerHTML = '';
+                                // Optional: automatically submit form when clicked
+                                // document.getElementById('searchForm').submit();
+                            };
+                            suggestionsList.appendChild(li);
+                        });
+                    });
+            }, 300);
+        });
+
+        // Close dropdown if user clicks anywhere else on the page
+        document.addEventListener('click', function(e) {
+            if (e.target !== cityInput) {
+                suggestionsList.innerHTML = '';
+            }
+        });
+    </script>
+</body>
+</html>
