@@ -44,7 +44,7 @@
         {% endif %}
 
         {% if data %}
-            <div class="weather-results" id="results-panel">
+            <div class="weather-results" id="results-panel" data-weather="{{ data | tojson | forceescape }}">
                 <h2>{{ data.city }}</h2>
                 {% if data.updated_at %}
                 <p class="live-meta">Live · {{ data.updated_at }}{% if data.source %} · {{ data.source }}{% endif %}</p>
@@ -162,14 +162,19 @@
         }
 
         // --- CHART JS INITIALIZATION & HISTORY MODES ---
-        {% if data and data.forecast %}
-            const forecastData = {{ data.forecast | tojson | safe }};
-            const historyDailyData = {{ (data.history_daily | default([])) | tojson | safe }};
-            const forecastHourlyData = {{ (data.forecast_hourly | default([])) | tojson | safe }};
-            const historyHourlyData = {{ (data.history_hourly | default([])) | tojson | safe }};
-            const currentForecastIndex = {{ data.current_forecast_index | default(0) }};
-            const cityLat = {{ data.lat | default('null') }};
-            const cityLon = {{ data.lon | default('null') }};
+        const resultsPanelEl = document.getElementById('results-panel');
+        const weatherPayload = resultsPanelEl && resultsPanelEl.dataset.weather
+            ? JSON.parse(resultsPanelEl.dataset.weather)
+            : null;
+
+        if (weatherPayload && Array.isArray(weatherPayload.forecast) && weatherPayload.forecast.length) {
+            const forecastData = weatherPayload.forecast;
+            const historyDailyData = weatherPayload.history_daily || [];
+            const forecastHourlyData = weatherPayload.forecast_hourly || [];
+            const historyHourlyData = weatherPayload.history_hourly || [];
+            const currentForecastIndex = weatherPayload.current_forecast_index || 0;
+            const cityLat = weatherPayload.lat ?? null;
+            const cityLon = weatherPayload.lon ?? null;
             const pointDetailsEl = document.getElementById('pointDetails');
             const datePickerEl = document.getElementById('historyDatePicker');
             const dateInputEl = document.getElementById('historyDateInput');
@@ -422,9 +427,11 @@
                     });
             }
 
+            window.switchChartMode = switchChartMode;
+            window.loadDateHistory = loadDateHistory;
             dateInputEl.addEventListener('change', loadDateHistory);
             switchChartMode('forecast');
-        {% endif %}
+        }
         // --- AUTOCOMPLETE LOGIC ---
         const cityInput = document.getElementById('cityInput');
         const suggestionsList = document.getElementById('suggestionsList');
