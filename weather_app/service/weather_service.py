@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import requests
 
 
@@ -87,8 +87,8 @@ def _build_daily_item(date_str, wmo_code, temp_max, temp_min, wind_max, precip, 
         "day_name": day_name,
         "date": short_date,
         "full_date": date_str,
-        "temp": round(temp_max) if temp_max is not None else 0,
-        "temp_min": round(temp_min) if temp_min is not None else 0,
+        "temp": round(temp_max, 1) if temp_max is not None else 0,
+        "temp_min": round(temp_min, 1) if temp_min is not None else 0,
         "weather": description,
         "wind": round(wind_max or 0.0, 1),
         "precip": round(precip or 0.0, 1),
@@ -96,14 +96,15 @@ def _build_daily_item(date_str, wmo_code, temp_max, temp_min, wind_max, precip, 
     }
 
 
-def _fetch_open_meteo_daily_history(lat, lon):
-    """Fetches past 7 days daily weather summary from Open-Meteo."""
+def _fetch_open_meteo_history(lat, lon):
+    """Fetches past 7 days daily and hourly weather history from Open-Meteo."""
     try:
         res = requests.get(
             "https://api.open-meteo.com/v1/forecast",
             params={
                 "latitude": lat,
                 "longitude": lon,
+                "hourly": "temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,precipitation",
                 "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,wind_speed_10m_max",
                 "wind_speed_unit": "ms",
                 "past_days": 7,
@@ -113,10 +114,11 @@ def _fetch_open_meteo_daily_history(lat, lon):
             timeout=5,
         )
         res.raise_for_status()
-        daily = res.json().get("daily", {})
+        payload = res.json()
+        daily = payload.get("daily", {})
         times = daily.get("time", [])
         today_str = times[-1] if times else ""
-        history = []
+        history_daily = []
         for date_str, wmo, tmax, tmin, precip, wind in zip(
             times,
             daily.get("weather_code", []),
@@ -126,10 +128,54 @@ def _fetch_open_meteo_daily_history(lat, lon):
             daily.get("wind_speed_10m_max", []),
         ):
             if date_str < today_str:
-                history.append(_build_daily_item(date_str, wmo, tmax, tmin, wind, precip))
-        return history
+                history_daily.append(_build_daily_item(date_str, wmo, tmax, tmin, wind, precip))
+        hourly_points = _extract_hourly_points(payload.get("hourly", {}))
+        history_hourly = [p for p in hourly_points if p["full_date"] < today_str]
+        return history_daily, history_hourly
     except Exception:
-        return []
+        return [], []
+
+
+def _build_hourly_point(t_str, temp, hum, wmo, wind, precip):
+    date_part, time_part = (t_str.split("T") + [""])[:2]
+    desc, _, _ = _map_wmo_weather(wmo, 1)
+    try:
+        dt = datetime.strptime(date_part, "%Y-%m-%d")
+        short_date = dt.strftime("%d %b").lstrip("0")
+        day_name = dt.strftime("%a")
+    except ValueError:
+        short_date, day_name = date_part, ""
+    try:
+        display_time = datetime.strptime(time_part, "%H:%M").strftime("%I:%M %p").lstrip("0")
+    except ValueError:
+        display_time = time_part
+    return {
+        "full_date": date_part,
+        "date": short_date,
+        "day_name": day_name,
+        "time": display_time,
+        "is_day_start": time_part == "00:00",
+        "temp": round(temp, 1),
+        "humidity": round(hum) if hum is not None else 0,
+        "wind": round(wind or 0.0, 1),
+        "precip": round(precip or 0.0, 1),
+        "weather": desc,
+    }
+
+
+def _extract_hourly_points(hourly):
+    points = []
+    for t_str, temp, hum, wmo, wind, precip in zip(
+        hourly.get("time", []),
+        hourly.get("temperature_2m", []),
+        hourly.get("relative_humidity_2m", []),
+        hourly.get("weather_code", []),
+        hourly.get("wind_speed_10m", []),
+        hourly.get("precipitation", []),
+    ):
+        if temp is not None:
+            points.append(_build_hourly_point(t_str, temp, hum, wmo, wind, precip))
+    return points
 
 
 def get_hourly_history(lat, lon, date_str):
@@ -162,27 +208,7 @@ def get_hourly_history(lat, lon, date_str):
             timeout=6,
         )
         res.raise_for_status()
-        hourly = res.json().get("hourly", {})
-        points = []
-        for t_str, temp, hum, wmo, wind, precip in zip(
-            hourly.get("time", []),
-            hourly.get("temperature_2m", []),
-            hourly.get("relative_humidity_2m", []),
-            hourly.get("weather_code", []),
-            hourly.get("wind_speed_10m", []),
-            hourly.get("precipitation", []),
-        ):
-            if temp is None:
-                continue
-            desc, _, _ = _map_wmo_weather(wmo, 1)
-            points.append({
-                "time": t_str.split("T")[1] if "T" in t_str else t_str,
-                "temp": round(temp, 1),
-                "humidity": round(hum) if hum is not None else 0,
-                "wind": round(wind or 0.0, 1),
-                "precip": round(precip or 0.0, 1),
-                "weather": desc,
-            })
+        points = _extract_hourly_points(res.json().get("hourly", {}))
 
         if not points:
             return {"success": False, "error": "No historical data available for that date."}
@@ -246,7 +272,8 @@ def _get_open_meteo_weather(city_name=None, lat=None, lon=None):
             params={
                 "latitude": lat,
                 "longitude": lon,
-                "current": "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,surface_pressure,wind_speed_10m",
+                "current": "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,pressure_msl,wind_speed_10m",
+                "hourly": "temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,precipitation",
                 "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,wind_speed_10m_max",
                 "wind_speed_unit": "ms",
                 "past_days": 7,
@@ -259,7 +286,25 @@ def _get_open_meteo_weather(city_name=None, lat=None, lon=None):
         fore_data = fore_res.json()
         current = fore_data["current"]
         daily = fore_data["daily"]
-        today_str = current.get("time", "").split("T")[0]
+        current_time_raw = current.get("time", "")
+        today_str, current_hm = (current_time_raw.split("T") + ["00:00"])[:2]
+        try:
+            updated_at = datetime.strptime(current_hm, "%H:%M").strftime("%I:%M %p").lstrip("0")
+        except ValueError:
+            updated_at = current_hm
+        current_hour_prefix = current_hm.split(":")[0] + ":00"
+        try:
+            current_hour_display = datetime.strptime(current_hour_prefix, "%H:%M").strftime("%I:%M %p").lstrip("0")
+        except ValueError:
+            current_hour_display = updated_at
+
+        hourly_points = _extract_hourly_points(fore_data.get("hourly", {}))
+        history_hourly = [p for p in hourly_points if p["full_date"] < today_str]
+        forecast_hourly = [p for p in hourly_points if p["full_date"] >= today_str]
+        current_forecast_index = next(
+            (i for i, p in enumerate(forecast_hourly) if p["full_date"] == today_str and p["time"] == current_hour_display),
+            0,
+        )
 
         description, weather_type, icon = _map_wmo_weather(
             current.get("weather_code"),
@@ -314,16 +359,21 @@ def _get_open_meteo_weather(city_name=None, lat=None, lon=None):
             "city": resolved_name,
             "lat": lat,
             "lon": lon,
-            "temp": round(current["temperature_2m"]),
+            "updated_at": updated_at,
+            "source": "Open-Meteo Live",
+            "current_forecast_index": current_forecast_index,
+            "temp": round(current["temperature_2m"], 1),
             "weather": description,
             "weather_type": weather_type,
             "icon": icon,
             "humidity": round(current["relative_humidity_2m"]),
             "wind": round(current["wind_speed_10m"], 1),
-            "feels_like": round(current["apparent_temperature"]),
-            "pressure": round(current["surface_pressure"]),
+            "feels_like": round(current["apparent_temperature"], 1),
+            "pressure": round(current["pressure_msl"], 1),
             "forecast": daily_forecast,
             "history_daily": history_daily,
+            "forecast_hourly": forecast_hourly,
+            "history_hourly": history_hourly,
             "aqi": aqi_val,
             "aqi_text": AQI_MAPPING.get(aqi_val, "Unknown"),
             "pm25": pm25,
@@ -412,12 +462,29 @@ def get_weather_data(api_key, city_name=None, lat=None, lon=None):
                 "day_name": day_name,
                 "date": short_date,
                 "full_date": date_str,
-                "temp": round(day['main']['temp']),
-                "temp_min": round(day['main'].get('temp_min', day['main']['temp'])),
+                "temp": round(day['main']['temp'], 1),
+                "temp_min": round(day['main'].get('temp_min', day['main']['temp']), 1),
                 "weather": day['weather'][0]['description'].title(),
                 "wind": round(day.get('wind', {}).get('speed', 0.0), 1),
                 "precip": round(day.get('rain', {}).get('3h', 0.0), 1),
                 "icon": day['weather'][0]['icon']
+            })
+
+        forecast_hourly = []
+        tz_offset = fore_data.get('city', {}).get('timezone', 0)
+        for idx, item in enumerate(fore_data.get('list', [])):
+            local_dt = datetime.fromtimestamp(item['dt'] + tz_offset, tz=timezone.utc)
+            forecast_hourly.append({
+                "full_date": local_dt.strftime("%Y-%m-%d"),
+                "date": local_dt.strftime("%d %b").lstrip("0"),
+                "day_name": local_dt.strftime("%a"),
+                "time": local_dt.strftime("%I:%M %p").lstrip("0"),
+                "is_day_start": idx == 0 or local_dt.hour < 3,
+                "temp": round(item['main']['temp'], 1),
+                "humidity": round(item['main'].get('humidity', 0)),
+                "wind": round(item.get('wind', {}).get('speed', 0.0), 1),
+                "precip": round(item.get('rain', {}).get('3h', 0.0), 1),
+                "weather": item['weather'][0]['description'].title(),
             })
 
         # Fetch Air Quality Index (AQI)
@@ -431,22 +498,30 @@ def get_weather_data(api_key, city_name=None, lat=None, lon=None):
 
         aqi_val = aqi_data['list'][0]['main']['aqi']
         aqi_mapping = {1: "Good", 2: "Fair", 3: "Moderate", 4: "Poor", 5: "Very Poor"}
+        history_daily, history_hourly = _fetch_open_meteo_history(city_lat, city_lon)
+        obs_dt = datetime.fromtimestamp(curr_data.get('dt', 0) + curr_data.get('timezone', 0), tz=timezone.utc)
+        updated_at = obs_dt.strftime("%I:%M %p").lstrip("0")
 
         return {
             "success": True,
             "city": curr_data["name"],
             "lat": city_lat,
             "lon": city_lon,
-            "temp": round(curr_data["main"]["temp"]),
+            "updated_at": updated_at,
+            "source": "OpenWeatherMap Live",
+            "current_forecast_index": 0,
+            "temp": round(curr_data["main"]["temp"], 1),
             "weather": curr_data["weather"][0]["description"].title(),
             "weather_type": weather_type,
             "icon": api_icon,
             "humidity": curr_data["main"]["humidity"],
-            "wind": curr_data["wind"]["speed"],
-            "feels_like": round(curr_data["main"]["feels_like"]),
+            "wind": round(curr_data["wind"]["speed"], 1),
+            "feels_like": round(curr_data["main"]["feels_like"], 1),
             "pressure": curr_data["main"]["pressure"],
             "forecast": daily_forecast,
-            "history_daily": _fetch_open_meteo_daily_history(city_lat, city_lon),
+            "history_daily": history_daily,
+            "forecast_hourly": forecast_hourly,
+            "history_hourly": history_hourly,
             # Pass the new AQI data to the frontend
             "aqi": aqi_val,
             "aqi_text": aqi_mapping.get(aqi_val, "Unknown"),

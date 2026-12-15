@@ -46,6 +46,9 @@
         {% if data %}
             <div class="weather-results" id="results-panel">
                 <h2>{{ data.city }}</h2>
+                {% if data.updated_at %}
+                <p class="live-meta">Live · {{ data.updated_at }}{% if data.source %} · {{ data.source }}{% endif %}</p>
+                {% endif %}
                 <img src="http://openweathermap.org/img/wn/{{ data.icon }}@4x.png" class="main-icon">
                 <h1 class="temp">{{ data.temp }}°C</h1>
                 <p class="desc">{{ data.weather }}</p>
@@ -88,11 +91,11 @@
                 </div>
 
                 <div class="chart-container" style="position: relative; height: 190px; width: 100%; margin-top: 12px;">
-                    <canvas id="tempChart"></canvas>
+                    <canvas id="tempChart" style="cursor: crosshair; touch-action: none;"></canvas>
                 </div>
 
                 <div class="point-details" id="pointDetails">
-                    Hover or click any point on the graph to see weather details.
+                    Click or touch anywhere on the graph line to view the weather report for that time.
                 </div>
             </div>
         {% endif %}
@@ -159,14 +162,18 @@
         }
 
         // --- CHART JS INITIALIZATION & HISTORY MODES ---
-        {% if data and data.forecast %}
-            const forecastData = {{ data.forecast | tojson | safe }};
-            const historyDailyData = {{ (data.history_daily | default([])) | tojson | safe }};
-            const cityLat = {{ data.lat | default('null') }};
-            const cityLon = {{ data.lon | default('null') }};
+        {% if (data) and data.forecast %}
+            const forecastData = {{ data,forecast ,| tojson | safe }};
+            const historyDailyData = {{ (data.history_daily | default([]);) | tojson | safe }};
+            const forecastHourlyData = {{ (data.forecast_hourly | default([])) | tojson | safe }};
+            const historyHourlyData = {{ (data.history_hourly | default([])) | tojson | safe }};
+            const currentForecastIndex = {{ data,.current_forecast_index ,| default(0) }};
+            const cityLat = {{ data,.lat | default('null') }};
+            const cityLon = {{ data,.lon ,| default('null') }};
             const pointDetailsEl = document.getElementById('pointDetails');
             const datePickerEl = document.getElementById('historyDatePicker');
             const dateInputEl = document.getElementById('historyDateInput');
+            const chartCanvas = document.getElementById('tempChart');
 
             // Default Pick Date to yesterday
             const yesterday = new Date();
@@ -177,7 +184,9 @@
             dateInputEl.max = todayIso;
 
             let activeMode = 'forecast';
-            let activePoints = forecastData;
+            let activePoints = [];
+            let selectedIndex = 0;
+            let isPointerDown = false;
 
             function getThemeColors() {
                 const isLight = document.body.classList.contains('light-mode');
@@ -187,39 +196,111 @@
                 };
             }
 
-            function formatPointDetails(point, mode) {
-                if (!point) return 'Hover or click any point on the graph to see weather details.';
-                if (mode === 'date') {
-                    return `<strong>${point.time}</strong> · ${point.weather} · <strong>${point.temp}°C</strong> · Humidity ${point.humidity}% · Wind ${point.wind} m/s · Rain ${point.precip} mm`;
+            function renderReportCard(point, mode) {
+                if (!point) {
+                    return 'Click or touch anywhere on the graph line to view the weather report for that time.';
                 }
-                const label = point.day_name ? `${point.day_name}, ${point.date}` : point.date;
-                const tempRange = point.temp_min !== undefined ? `${point.temp}° / ${point.temp_min}°C` : `${point.temp}°C`;
-                const extras = [];
-                if (point.weather) extras.push(point.weather);
-                extras.push(`<strong>${tempRange}</strong>`);
-                if (point.wind !== undefined) extras.push(`Wind ${point.wind} m/s`);
-                if (point.precip !== undefined) extras.push(`Rain ${point.precip} mm`);
-                return `<strong>${label}</strong> · ` + extras.join(' · ');
+                const whenText = point.time
+                    ? (point.day_name ? `${point.day_name}, ${point.date} · ${point.time}` : `${dateInputEl.value} · ${point.time}`)
+                    : (point.day_name ? `${point.day_name}, ${point.date}` : point.date);
+                const tempText = point.temp_min !== undefined ? `${point.temp}° / ${point.temp_min}°C` : `${point.temp}°C`;
+                const humidityHtml = point.humidity !== undefined ? `<span>💧 Humidity: <strong>${point.humidity}%</strong></span>` : '';
+                const windHtml = point.wind !== undefined ? `<span>💨 Wind: <strong>${point.wind} m/s</strong></span>` : '';
+                const rainHtml = point.precip !== undefined ? `<span>🌧️ Rain: <strong>${point.precip} mm</strong></span>` : '';
+
+                return `
+                    <div class="report-header">Weather Report · ${whenText}</div>
+                    <div class="report-grid">
+                        <span>🌡️ Temp: <strong>${tempText}</strong></span>
+                        <span>☁️ Condition: <strong>${point.weather || 'N/A'}</strong></span>
+                        ${humidityHtml}
+                        ${windHtml}
+                        ${rainHtml}
+                    </div>
+                `;
             }
 
-            function updatePointDetails(index) {
-                if (index >= 0 && index < activePoints.length) {
-                    pointDetailsEl.innerHTML = formatPointDetails(activePoints[index], activeMode);
+            function selectPoint(index) {
+                if (!activePoints.length) return;
+                selectedIndex = Math.max(0, Math.min(activePoints.length - 1, index));
+                pointDetailsEl.innerHTML = renderReportCard(activePoints[selectedIndex], activeMode);
+                if (tempChart) {
+                    tempChart.update('none');
                 }
             }
 
-            function renderChart(labels, values, labelText, points, mode) {
+            function selectAtClientX(clientX) {
+                if (!tempChart || !activePoints.length) return;
+                const rect = chartCanvas.getBoundingClientRect();
+                const x = clientX - rect.left;
+                const rawIndex = Math.round(tempChart.scales.x.getValueForPixel(x));
+                selectPoint(rawIndex);
+            }
+
+            chartCanvas.addEventListener('mousedown', (e) => {
+                isPointerDown = true;
+                selectAtClientX(e.clientX);
+            });
+            window.addEventListener('mouseup', () => { isPointerDown = false; });
+            chartCanvas.addEventListener('mousemove', (e) => {
+                if (isPointerDown) selectAtClientX(e.clientX);
+            });
+            chartCanvas.addEventListener('touchstart', (e) => {
+                if (e.touches.length > 0) {
+                    e.preventDefault();
+                    selectAtClientX(e.touches[0].clientX);
+                }
+            }, { passive: false });
+            chartCanvas.addEventListener('touchmove', (e) => {
+                if (e.touches.length > 0) {
+                    e.preventDefault();
+                    selectAtClientX(e.touches[0].clientX);
+                }
+            }, { passive: false });
+
+            const selectedMarkerPlugin = {
+                id: 'selectedMarker',
+                afterDatasetsDraw(chart) {
+                    const meta = chart.getDatasetMeta(0);
+                    const pt = meta && meta.data && meta.data[selectedIndex];
+                    if (!pt) return;
+                    const { ctx, chartArea } = chart;
+                    const lineColor = activeMode === 'forecast' ? '#3498db' : '#f39c12';
+                    ctx.save();
+                    ctx.beginPath();
+                    ctx.setLineDash([4, 4]);
+                    ctx.moveTo(pt.x, chartArea.top);
+                    ctx.lineTo(pt.x, chartArea.bottom);
+                    ctx.lineWidth = 1.5;
+                    ctx.strokeStyle = lineColor;
+                    ctx.stroke();
+                    ctx.setLineDash([]);
+
+                    ctx.beginPath();
+                    ctx.arc(pt.x, pt.y, 6, 0, Math.PI * 2);
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fill();
+                    ctx.lineWidth = 3;
+                    ctx.strokeStyle = lineColor;
+                    ctx.stroke();
+                    ctx.restore();
+                }
+            };
+
+            function renderChart(labels, values, labelText, points, mode, initialIndex = 0) {
                 activeMode = mode;
                 activePoints = points;
+                selectedIndex = Math.max(0, Math.min(points.length - 1, initialIndex));
                 const colors = getThemeColors();
                 const lineColor = mode === 'forecast' ? '#3498db' : '#f39c12';
                 const fillColor = mode === 'forecast' ? 'rgba(52, 152, 219, 0.2)' : 'rgba(243, 156, 18, 0.2)';
+                const isDenseHourly = points.length > 30;
 
                 if (tempChart) {
                     tempChart.destroy();
                 }
 
-                const ctx = document.getElementById('tempChart').getContext('2d');
+                const ctx = chartCanvas.getContext('2d');
                 tempChart = new Chart(ctx, {
                     type: 'line',
                     data: {
@@ -229,11 +310,9 @@
                             data: values,
                             borderColor: lineColor,
                             backgroundColor: fillColor,
-                            borderWidth: 3,
-                            pointBackgroundColor: '#ffffff',
-                            pointBorderColor: lineColor,
-                            pointRadius: mode === 'date' ? 3 : 5,
-                            pointHoverRadius: 7,
+                            borderWidth: 2.5,
+                            pointRadius: isDenseHourly ? 0 : 4,
+                            pointHoverRadius: 0,
                             fill: true,
                             tension: 0.35
                         }]
@@ -241,38 +320,30 @@
                     options: {
                         responsive: true,
                         maintainAspectRatio: false,
-                        interaction: { mode: 'index', intersect: false },
-                        onHover: (event, elements) => {
-                            if (elements && elements.length > 0) {
-                                updatePointDetails(elements[0].index);
-                            }
-                        },
-                        onClick: (event, elements) => {
-                            if (elements && elements.length > 0) {
-                                updatePointDetails(elements[0].index);
-                            }
-                        },
+                        animation: false,
                         plugins: {
                             legend: { labels: { color: colors.text, font: { family: 'Poppins' } } },
-                            tooltip: {
-                                callbacks: {
-                                    afterLabel: (ctxItem) => {
-                                        const p = activePoints[ctxItem.dataIndex];
-                                        if (!p) return [];
-                                        const lines = [];
-                                        if (p.weather) lines.push(`Condition: ${p.weather}`);
-                                        if (p.temp_min !== undefined) lines.push(`Low: ${p.temp_min}°C`);
-                                        if (p.humidity !== undefined) lines.push(`Humidity: ${p.humidity}%`);
-                                        if (p.wind !== undefined) lines.push(`Wind: ${p.wind} m/s`);
-                                        if (p.precip !== undefined) lines.push(`Rain: ${p.precip} mm`);
-                                        return lines;
-                                    }
-                                }
-                            }
+                            tooltip: { enabled: false }
                         },
                         scales: {
                             x: {
-                                ticks: { color: colors.text, font: { family: 'Poppins' }, maxTicksLimit: 8 },
+                                ticks: {
+                                    color: colors.text,
+                                    font: { family: 'Poppins', size: 11 },
+                                    autoSkip: false,
+                                    maxRotation: 0,
+                                    callback: function(val, idx) {
+                                        const p = activePoints[idx];
+                                        if (!p) return '';
+                                        if (mode === 'date') {
+                                            return idx % 6 === 0 ? p.time : '';
+                                        }
+                                        if (isDenseHourly) {
+                                            return p.is_day_start ? p.date : '';
+                                        }
+                                        return p.date;
+                                    }
+                                },
                                 grid: { display: false }
                             },
                             y: {
@@ -280,12 +351,11 @@
                                 grid: { color: colors.grid }
                             }
                         }
-                    }
+                    },
+                    plugins: [selectedMarkerPlugin]
                 });
 
-                if (points.length > 0) {
-                    updatePointDetails(mode === 'history' ? points.length - 1 : 0);
-                }
+                selectPoint(selectedIndex);
             }
 
             function switchChartMode(mode) {
@@ -295,25 +365,29 @@
 
                 if (mode === 'forecast') {
                     datePickerEl.style.display = 'none';
+                    const pts = forecastHourlyData.length ? forecastHourlyData : forecastData;
                     renderChart(
-                        forecastData.map(d => d.date),
-                        forecastData.map(d => d.temp),
-                        'Forecast High (°C)',
-                        forecastData,
-                        'forecast'
+                        pts.map(d => d.time ? `${d.date} ${d.time}` : d.date),
+                        pts.map(d => d.temp),
+                        '5-Day Temperature (°C) — Click line for report',
+                        pts,
+                        'forecast',
+                        forecastHourlyData.length ? currentForecastIndex : 0
                     );
                 } else if (mode === 'history') {
                     datePickerEl.style.display = 'none';
-                    if (!historyDailyData.length) {
+                    const pts = historyHourlyData.length ? historyHourlyData : historyDailyData;
+                    if (!pts.length) {
                         pointDetailsEl.textContent = 'Past 7-day history is unavailable for this location.';
                         return;
                     }
                     renderChart(
-                        historyDailyData.map(d => d.date),
-                        historyDailyData.map(d => d.temp),
-                        'Past 7 Days High (°C)',
-                        historyDailyData,
-                        'history'
+                        pts.map(d => d.time ? `${d.date} ${d.time}` : d.date),
+                        pts.map(d => d.temp),
+                        'Past 7 Days (°C) — Click line for report',
+                        pts,
+                        'history',
+                        Math.max(0, pts.length - 1)
                     );
                 } else if (mode === 'date') {
                     datePickerEl.style.display = 'flex';

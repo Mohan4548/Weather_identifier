@@ -8,6 +8,13 @@ load_dotenv()
 app = Flask(__name__)
 
 
+@app.after_request
+def add_no_cache_headers(response):
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    return response
+
+
 # SQLITE DATABASE SETUP
 def init_db():
     with sqlite3.connect('weather.db') as conn:
@@ -38,6 +45,7 @@ def get_history():
 
 @app.route('/', methods=['GET', 'POST'])
 def home():
+    load_dotenv(override=True)
     api_key = os.getenv("API_KEY")
     weather_result = None
     lat, lon = request.args.get('lat'), request.args.get('lon')
@@ -64,6 +72,7 @@ def home():
 
 @app.route('/autocomplete', methods=['GET'])
 def autocomplete():
+    load_dotenv(override=True)
     query = request.args.get('q', '')
     api_key = os.getenv("API_KEY")
     return jsonify(get_city_suggestions(api_key, query))
