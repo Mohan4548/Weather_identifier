@@ -162,14 +162,14 @@
         }
 
         // --- CHART JS INITIALIZATION & HISTORY MODES ---
-        {% if (data) and data.forecast %}
-            const forecastData = {{ data,forecast ,| tojson | safe }};
-            const historyDailyData = {{ (data.history_daily | default([]);) | tojson | safe }};
+        {% if data and data.forecast %}
+            const forecastData = {{ data.forecast | tojson | safe }};
+            const historyDailyData = {{ (data.history_daily | default([])) | tojson | safe }};
             const forecastHourlyData = {{ (data.forecast_hourly | default([])) | tojson | safe }};
             const historyHourlyData = {{ (data.history_hourly | default([])) | tojson | safe }};
-            const currentForecastIndex = {{ data,.current_forecast_index ,| default(0) }};
-            const cityLat = {{ data,.lat | default('null') }};
-            const cityLon = {{ data,.lon ,| default('null') }};
+            const currentForecastIndex = {{ data.current_forecast_index | default(0) }};
+            const cityLat = {{ data.lat | default('null') }};
+            const cityLon = {{ data.lon | default('null') }};
             const pointDetailsEl = document.getElementById('pointDetails');
             const datePickerEl = document.getElementById('historyDatePicker');
             const dateInputEl = document.getElementById('historyDateInput');
