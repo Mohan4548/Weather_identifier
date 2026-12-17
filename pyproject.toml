@@ -1,0 +1,2 @@
+[tool.vercel]
+entrypoint = "weather_app.app:app"

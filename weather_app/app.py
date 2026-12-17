@@ -1,8 +1,13 @@
 from flask import Flask, render_template, request, jsonify
 import os
 import sqlite3
+import tempfile
 from dotenv import load_dotenv
-from service.weather_service import get_weather_data, get_city_suggestions, get_hourly_history
+
+try:
+    from weather_app.service.weather_service import get_weather_data, get_city_suggestions, get_hourly_history
+except ImportError:
+    from service.weather_service import get_weather_data, get_city_suggestions, get_hourly_history
 
 load_dotenv()
 app = Flask(__name__)
@@ -16,8 +21,15 @@ def add_no_cache_headers(response):
 
 
 # SQLITE DATABASE SETUP
+DB_PATH = (
+    os.path.join(tempfile.gettempdir(), 'weather.db')
+    if os.getenv('VERCEL')
+    else os.path.join(os.path.dirname(os.path.abspath(__file__)), 'weather.db')
+)
+
+
 def init_db():
-    with sqlite3.connect('weather.db') as conn:
+    with sqlite3.connect(DB_PATH) as conn:
         # UNIQUE ensures not saving "London" 5 times in a row
         conn.execute('''CREATE TABLE IF NOT EXISTS searches 
                         (id INTEGER PRIMARY KEY AUTOINCREMENT, 
@@ -29,7 +41,7 @@ init_db()
 
 
 def add_to_history(city):
-    with sqlite3.connect('weather.db') as conn:
+    with sqlite3.connect(DB_PATH) as conn:
         # If the city exists, just update the timestamp
         conn.execute(
             'INSERT INTO searches (city, last_searched) VALUES (?, CURRENT_TIMESTAMP) ON CONFLICT(city) DO UPDATE SET last_searched=CURRENT_TIMESTAMP',
@@ -37,7 +49,7 @@ def add_to_history(city):
 
 
 def get_history():
-    with sqlite3.connect('weather.db') as conn:
+    with sqlite3.connect(DB_PATH) as conn:
         cur = conn.cursor()
         cur.execute('SELECT city FROM searches ORDER BY last_searched DESC LIMIT 5')
         return [row[0] for row in cur.fetchall()]
